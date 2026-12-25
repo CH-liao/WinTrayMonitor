@@ -37,11 +37,23 @@ git clone https://github.com/CH-liao/WinTrayMonitor.git
 cd WinTrayMonitor
 
 # 2. Build into dist\WinTrayMonitor.exe
-.\build.ps1
+powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 # Or build and launch immediately
-.\build.ps1 -Run
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -Run
 ```
+
+> Or download the pre-built `WinTrayMonitor.exe` directly from [GitHub Releases](https://github.com/CH-liao/WinTrayMonitor/releases).
+
+---
+
+## 🔒 Security & Privacy / 資安與隱私設計
+
+* **100% Offline & Zero Telemetry**: Never opens any network socket or sends data externally.
+* **DLL Hijacking Protection (`CWE-427`)**: Enforces `[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]` so native libraries (`pdh.dll`, `dxgi.dll`, `psapi.dll`) are loaded exclusively from `System32`.
+* **Untrusted Path Protection (`CWE-426`)**: Launches `taskmgr.exe` strictly via `Environment.SystemDirectory` absolute path.
+* **Session-Scoped Mutex (`CWE-276`)**: Uses `Local\` namespace so multiple Windows users never block each other.
+* **Safe User-Private Logging**: Writes bounded logs (`< 256 KB`) to `%LOCALAPPDATA%\WinTrayMonitor\app.log` instead of the executable directory.
 
 ---
 

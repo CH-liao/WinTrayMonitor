@@ -10,13 +10,22 @@ using System.Net.NetworkInformation;
 using System.Threading;
 using Microsoft.Win32;
 
+// Enforce loading all native P/Invoke DLLs (pdh.dll, dxgi.dll, psapi.dll, etc.) strictly from System32
+// to prevent DLL Search Order Hijacking (CWE-427) when launched from untrusted folders like Downloads.
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 public class Program {
     private static Mutex singleMutex;
 
     [STAThread]
     public static void Main() {
-        bool createdNew;
-        singleMutex = new Mutex(true, "Global\\WinTrayMonitor_SingleInstance_Mutex", out createdNew);
+        bool createdNew = false;
+        try {
+            // Use Local\ session namespace instead of Global\ to avoid cross-user DoS / ACL collision (CWE-276)
+            singleMutex = new Mutex(true, "Local\\WinTrayMonitor_SingleInstance_Mutex", out createdNew);
+        } catch (UnauthorizedAccessException) {
+            return;
+        }
         if (!createdNew) {
             return;
         }
@@ -27,14 +36,22 @@ public class Program {
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Log("Starting WinTrayMonitor v1.0.0...");
+        Log("Starting WinTrayMonitor v1.0.1...");
         Application.Run(new TrayMonitorApp());
         Log("Application.Run exited normally.");
     }
 
     public static void Log(string msg) {
         try {
-            string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "app.log");
+            // Store logs under user-private %LOCALAPPDATA%\WinTrayMonitor so the app works from read-only folders
+            // (e.g., Program Files) and avoids writing into shared/untrusted directories like Downloads.
+            string logDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WinTrayMonitor");
+            if (!Directory.Exists(logDir)) {
+                Directory.CreateDirectory(logDir);
+            }
+            string file = Path.Combine(logDir, "app.log");
             // Keep log file bounded (< 256 KB) by retaining the latest 100 entries
             if (File.Exists(file)) {
                 FileInfo fi = new FileInfo(file);
@@ -377,7 +394,8 @@ public class SystemPdhMonitor : IDisposable {
             if (status != PDH_MORE_DATA && status != ERROR_SUCCESS) {
                 return result;
             }
-            if (bufferSize == 0 || itemCount == 0) {
+            // Guard against integer overflow or abnormal huge buffer allocation (max 64 MB)
+            if (bufferSize == 0 || bufferSize > 67108864 || itemCount == 0) {
                 return result;
             }
 
@@ -389,6 +407,9 @@ public class SystemPdhMonitor : IDisposable {
                 }
                 if (status == ERROR_SUCCESS) {
                     int itemSize = Marshal.SizeOf(typeof(PDH_FMT_COUNTER_ITEM));
+                    if ((long)itemCount * (long)itemSize > (long)bufferSize) {
+                        return result;
+                    }
                     long baseAddr = buffer.ToInt64();
                     for (uint i = 0; i < itemCount; i++) {
                         IntPtr ptr = new IntPtr(baseAddr + (long)i * itemSize);
@@ -558,7 +579,7 @@ public class TrayMonitorApp : ApplicationContext {
 
         trayMenu = new ContextMenuStrip();
         var itemTaskmgr = trayMenu.Items.Add("工作管理員 (Task Manager)", null, (s, e) => {
-            try { Process.Start("taskmgr.exe"); } catch { }
+            LaunchTaskManager();
         });
         boldMenuFont = new Font(itemTaskmgr.Font, FontStyle.Bold);
         itemTaskmgr.Font = boldMenuFont;
@@ -628,8 +649,18 @@ public class TrayMonitorApp : ApplicationContext {
 
         notifyIcon.ContextMenuStrip = trayMenu;
         notifyIcon.DoubleClick += (s, e) => {
-            try { Process.Start("taskmgr.exe"); } catch { }
+            LaunchTaskManager();
         };
+    }
+
+    private static void LaunchTaskManager() {
+        try {
+            // Launch Task Manager strictly from System32 to prevent untrusted search path hijacking (CWE-426)
+            string taskmgrPath = Path.Combine(Environment.SystemDirectory, "taskmgr.exe");
+            ProcessStartInfo psi = new ProcessStartInfo(taskmgrPath);
+            psi.UseShellExecute = true;
+            Process.Start(psi);
+        } catch { }
     }
 
     private void CleanupAndExit() {
