@@ -183,6 +183,7 @@ public class SystemPdhMonitor : IDisposable {
                 return;
             }
             IntPtr factoryVtbl = Marshal.ReadIntPtr(factory);
+            if (factoryVtbl == IntPtr.Zero) return;
             EnumAdapters1Delegate enumAdapters1 = (EnumAdapters1Delegate)Marshal.GetDelegateForFunctionPointer(
                 Marshal.ReadIntPtr(factoryVtbl, 12 * IntPtr.Size), typeof(EnumAdapters1Delegate));
             ReleaseDelegate releaseFactory = (ReleaseDelegate)Marshal.GetDelegateForFunctionPointer(
@@ -195,6 +196,7 @@ public class SystemPdhMonitor : IDisposable {
                         break;
                     }
                     IntPtr adapterVtbl = Marshal.ReadIntPtr(adapter);
+                    if (adapterVtbl == IntPtr.Zero) break;
                     GetDesc1Delegate getDesc1 = (GetDesc1Delegate)Marshal.GetDelegateForFunctionPointer(
                         Marshal.ReadIntPtr(adapterVtbl, 10 * IntPtr.Size), typeof(GetDesc1Delegate));
                     ReleaseDelegate releaseAdapter = (ReleaseDelegate)Marshal.GetDelegateForFunctionPointer(

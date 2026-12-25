@@ -17,7 +17,7 @@ jobs:
       attestations: write
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build WinTrayMonitor on clean GitHub runner
         shell: pwsh
@@ -45,7 +45,7 @@ jobs:
           Write-Host "Verified PE flags & SHA-256: $sha"
 
       - name: Generate SLSA Build Provenance Attestation
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/WinTrayMonitor.exe
 
