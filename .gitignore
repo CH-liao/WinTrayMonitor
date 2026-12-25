@@ -1,0 +1,19 @@
+# Build outputs
+dist/
+bin/
+obj/
+*.exe
+*.dll
+*.pdb
+
+# Runtime logs & backups
+*.log
+*.bak
+
+# IDE & OS metadata
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+.DS_Store
