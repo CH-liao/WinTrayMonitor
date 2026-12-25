@@ -15,10 +15,21 @@ using Microsoft.Win32;
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 public class Program {
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetDefaultDllDirectories(uint DirectoryFlags);
+
+    const uint LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800;
+
     private static Mutex singleMutex;
+    private static readonly object logLock = new object();
 
     [STAThread]
     public static void Main() {
+        // Lock process-wide native DLL search order strictly to System32 to block indirect DLL hijacking (CWE-427)
+        try {
+            SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+        } catch { }
+
         bool createdNew = false;
         try {
             // Use Local\ session namespace instead of Global\ to avoid cross-user DoS / ACL collision (CWE-276)
@@ -36,35 +47,37 @@ public class Program {
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Log("Starting WinTrayMonitor v1.0.1...");
+        Log("Starting WinTrayMonitor v1.1.0...");
         Application.Run(new TrayMonitorApp());
         Log("Application.Run exited normally.");
     }
 
     public static void Log(string msg) {
-        try {
-            // Store logs under user-private %LOCALAPPDATA%\WinTrayMonitor so the app works from read-only folders
-            // (e.g., Program Files) and avoids writing into shared/untrusted directories like Downloads.
-            string logDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "WinTrayMonitor");
-            if (!Directory.Exists(logDir)) {
-                Directory.CreateDirectory(logDir);
-            }
-            string file = Path.Combine(logDir, "app.log");
-            // Keep log file bounded (< 256 KB) by retaining the latest 100 entries
-            if (File.Exists(file)) {
-                FileInfo fi = new FileInfo(file);
-                if (fi.Length > 262144) {
-                    string[] lines = File.ReadAllLines(file);
-                    int keep = Math.Min(100, lines.Length);
-                    string[] tail = new string[keep];
-                    Array.Copy(lines, lines.Length - keep, tail, 0, keep);
-                    File.WriteAllLines(file, tail);
+        lock (logLock) {
+            try {
+                // Store logs under user-private %LOCALAPPDATA%\WinTrayMonitor so the app works from read-only folders
+                // (e.g., Program Files) and avoids writing into shared/untrusted directories like Downloads.
+                string logDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "WinTrayMonitor");
+                if (!Directory.Exists(logDir)) {
+                    Directory.CreateDirectory(logDir);
                 }
-            }
-            File.AppendAllText(file, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " | " + msg + Environment.NewLine);
-        } catch { }
+                string file = Path.Combine(logDir, "app.log");
+                // O(1) memory-safe log rotation (> 256 KB -> rotate to app.log.old) to prevent race/OOM (CWE-362/400)
+                if (File.Exists(file)) {
+                    FileInfo fi = new FileInfo(file);
+                    if (fi.Length > 262144) {
+                        string backup = file + ".old";
+                        if (File.Exists(backup)) {
+                            File.Delete(backup);
+                        }
+                        File.Move(file, backup);
+                    }
+                }
+                File.AppendAllText(file, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " | " + msg + Environment.NewLine);
+            } catch { }
+        }
     }
 }
 
@@ -556,10 +569,16 @@ public class TrayMonitorApp : ApplicationContext {
             using (var key = Registry.CurrentUser.OpenSubKey(SettingsRegPath)) {
                 if (key != null) {
                     object val = key.GetValue("DisplayMode");
-                    if (val != null) displayMode = Convert.ToInt32(val);
+                    if (val != null) {
+                        int parsed = Convert.ToInt32(val);
+                        // Validate registry input strictly within allowed modes [0..3] (CWE-20)
+                        displayMode = (parsed >= 0 && parsed <= 3) ? parsed : 0;
+                    }
                 }
             }
-        } catch { }
+        } catch {
+            displayMode = 0;
+        }
     }
 
     private void SaveSettings() {

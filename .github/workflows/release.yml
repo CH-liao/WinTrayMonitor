@@ -1,0 +1,76 @@
+name: Automated Secure Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Build WinTrayMonitor on clean GitHub runner
+        shell: pwsh
+        run: |
+          .\build.ps1
+
+      - name: Verify PE Security Flags & Compute SHA-256
+        id: verify
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path ".\dist\WinTrayMonitor.exe").Path
+          $b = [System.IO.File]::ReadAllBytes($exe)
+          $peOffset = [BitConverter]::ToInt32($b, 0x3C)
+          $optOffset = $peOffset + 24
+          $magic = [BitConverter]::ToUInt16($b, $optOffset)
+          $dllChars = [BitConverter]::ToUInt16($b, $optOffset + 70)
+
+          if ($magic -ne 0x20B) { throw "Expected PE32+ 64-bit binary." }
+          if (($dllChars -band 0x0020) -eq 0) { throw "HIGH_ENTROPY_VA missing!" }
+          if (($dllChars -band 0x0040) -eq 0) { throw "DYNAMIC_BASE (ASLR) missing!" }
+          if (($dllChars -band 0x0100) -eq 0) { throw "NX_COMPAT (DEP) missing!" }
+
+          $sha = (Get-FileHash -Path $exe -Algorithm SHA256).Hash
+          "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Verified PE flags & SHA-256: $sha"
+
+      - name: Generate SLSA Build Provenance Attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/WinTrayMonitor.exe
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          EXE_SHA256: ${{ steps.verify.outputs.sha256 }}
+        shell: pwsh
+        run: |
+          $notesLines = @(
+            "## WinTrayMonitor $($env:TAG_NAME)",
+            "",
+            'Built transparently on a clean GitHub-hosted `windows-latest` runner with SLSA Build Provenance Attestation.',
+            "",
+            "### Security & Reliability Highlights",
+            '- **Process-Wide & P/Invoke DLL Lock (`CWE-427`)**: Enforces `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` and `[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]`.',
+            '- **64-bit High-Entropy ASLR & DEP**: Verified `HIGH_ENTROPY_VA`, `DYNAMIC_BASE`, `NX_COMPAT`, and `NO_SEH` in CI.',
+            '- **Untrusted Path Protection (`CWE-426`)**: Launches Task Manager strictly from `System32`.',
+            '- **Input Validation & Thread-Safe O(1) Logging (`CWE-20 / 362 / 400`)**: Validates registry bounds `[0..3]` and rotates `%LOCALAPPDATA%\WinTrayMonitor\app.log` atomically under lock.',
+            "",
+            "### Verification",
+            ('- **SHA-256**: `' + $env:EXE_SHA256 + '`'),
+            '- **Verify Provenance**: `gh attestation verify WinTrayMonitor.exe --repo CH-liao/WinTrayMonitor`'
+          )
+          $notesFile = Join-Path $env:RUNNER_TEMP "release_notes.md"
+          Set-Content -Path $notesFile -Value ($notesLines -join "`n") -Encoding UTF8
+          gh release create $env:TAG_NAME ".\dist\WinTrayMonitor.exe" --title "WinTrayMonitor $($env:TAG_NAME)" --notes-file $notesFile

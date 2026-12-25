@@ -4,7 +4,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$cscPath = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+# Use OS-resolved Windows folder instead of mutable $env:WINDIR
+$windowsDir = [Environment]::GetFolderPath("Windows")
+$cscPath = Join-Path $windowsDir "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if (-not (Test-Path $cscPath)) {
     throw "Could not find .NET Framework 4.x x64 C# compiler at: $cscPath"
 }
@@ -18,11 +20,12 @@ if (-not (Test-Path $distDir)) {
     New-Item -ItemType Directory -Path $distDir | Out-Null
 }
 
-Write-Host "Building WinTrayMonitor (x64, zero-dependency .NET Framework 4.x)..." -ForegroundColor Cyan
+Write-Host "Building WinTrayMonitor (x64, High-Entropy ASLR, zero-dependency .NET Framework 4.x)..." -ForegroundColor Cyan
 & $cscPath `
     /nologo `
     /target:winexe `
     /platform:x64 `
+    /highentropyva+ `
     /optimize+ `
     /warn:4 `
     /warnaserror+ `

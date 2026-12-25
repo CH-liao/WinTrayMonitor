@@ -1,5 +1,8 @@
 # WinTrayMonitor
 
+[![CI Security & Build Check](https://github.com/CH-liao/WinTrayMonitor/actions/workflows/ci.yml/badge.svg)](https://github.com/CH-liao/WinTrayMonitor/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 An ultra-lightweight (~26 KB), zero-dependency Windows 10/11 system tray performance monitor written in a single C# source file. Displays a live Task-Manager-style tray icon and accurate real-time **CPU, Memory, Disk, Network, and GPU** utilization—including **AI / Compute GPU workloads** (such as `llama.cpp`, Vulkan, CUDA, and PyTorch) that many lightweight tray tools miss.
 
 輕量級（約 26 KB）、零外部依賴的 Windows 10/11 系統匣即時效能監控工具。透過單一 C# 原始檔與系統內建編譯器即可建置，提供仿工作管理員風格的動態水位圖示，並精準監控 **CPU、記憶體、硬碟、網路與全引擎 GPU**（包含跑本地 AI `llama.cpp` / Vulkan / CUDA 時的 `Compute` 運算引擎）。
@@ -50,10 +53,12 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Run
 ## 🔒 Security & Privacy / 資安與隱私設計
 
 * **100% Offline & Zero Telemetry**: Never opens any network socket or sends data externally.
-* **DLL Hijacking Protection (`CWE-427`)**: Enforces `[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]` so native libraries (`pdh.dll`, `dxgi.dll`, `psapi.dll`) are loaded exclusively from `System32`.
+* **Defense-in-Depth DLL Hijacking Protection (`CWE-427`)**: Enforces both `[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]` and process-wide `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` so neither direct nor indirect native DLL loads can be hijacked from `Downloads`.
+* **64-bit High-Entropy ASLR & DEP**: Compiled with `/platform:x64 /highentropyva+` and verified in CI (`HIGH_ENTROPY_VA`, `DYNAMIC_BASE`, `NX_COMPAT`, `NO_SEH`).
 * **Untrusted Path Protection (`CWE-426`)**: Launches `taskmgr.exe` strictly via `Environment.SystemDirectory` absolute path.
-* **Session-Scoped Mutex (`CWE-276`)**: Uses `Local\` namespace so multiple Windows users never block each other.
-* **Safe User-Private Logging**: Writes bounded logs (`< 256 KB`) to `%LOCALAPPDATA%\WinTrayMonitor\app.log` instead of the executable directory.
+* **Session-Scoped Mutex (`CWE-276`) & Input Validation (`CWE-20`)**: Uses `Local\` namespace for multi-user isolation and validates registry `DisplayMode` strictly within `[0..3]`.
+* **Thread-Safe `O(1)` Private Logging (`CWE-362 / 400`)**: Writes lock-protected logs to `%LOCALAPPDATA%\WinTrayMonitor\app.log` with `O(1)` rotation at `256 KB`.
+* **Reproducible CI Releases & SLSA Provenance**: Official releases are compiled on clean GitHub-hosted `windows-latest` runners with Build Provenance Attestation (`gh attestation verify WinTrayMonitor.exe --repo CH-liao/WinTrayMonitor`).
 
 ---
 

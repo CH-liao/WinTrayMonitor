@@ -1,0 +1,46 @@
+name: CI Security & Build Check
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-audit:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Build WinTrayMonitor (x64, warnings-as-errors, High-Entropy ASLR)
+        shell: pwsh
+        run: |
+          .\build.ps1
+
+      - name: Verify PE Security Mitigations (ASLR / High-Entropy VA / DEP / NO_SEH)
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path ".\dist\WinTrayMonitor.exe").Path
+          $b = [System.IO.File]::ReadAllBytes($exe)
+          $peOffset = [BitConverter]::ToInt32($b, 0x3C)
+          $optOffset = $peOffset + 24
+          $magic = [BitConverter]::ToUInt16($b, $optOffset)
+          $dllChars = [BitConverter]::ToUInt16($b, $optOffset + 70)
+
+          if ($magic -ne 0x20B) { throw "Expected PE32+ 64-bit binary." }
+          $highEntropy = ($dllChars -band 0x0020) -ne 0
+          $aslr        = ($dllChars -band 0x0040) -ne 0
+          $dep         = ($dllChars -band 0x0100) -ne 0
+          $noSeh       = ($dllChars -band 0x0400) -ne 0
+
+          Write-Host "PE32+ Security Flags -> HighEntropyVA=$highEntropy, ASLR=$aslr, DEP=$dep, NO_SEH=$noSeh"
+          if (-not ($highEntropy -and $aslr -and $dep -and $noSeh)) {
+              throw "Missing required PE security mitigation flag!"
+          }
+
+          $sha = (Get-FileHash -Path $exe -Algorithm SHA256).Hash
+          Write-Host "Verified SHA-256: $sha"
