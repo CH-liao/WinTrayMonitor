@@ -53,7 +53,7 @@ public class Program {
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Log("Starting WinTrayMonitor v1.1.0...");
+        Log("Starting WinTrayMonitor v1.1.1...");
         Application.Run(new TrayMonitorApp());
         Log("Application.Run exited normally.");
     }
