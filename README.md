@@ -18,7 +18,7 @@ A single-file C# tray monitor for Windows 10/11 x64. The icon and tooltip report
   * Uses `\Processor Information(_Total)\% Processor Time` to follow the standard CPU workload metric in [recent Windows 11 Task Manager versions](https://support.microsoft.com/en-us/servicing/os/windows-11/2025/08/august-29-2025-kb5064081-os-build-26100-5074-preview). Different sampling windows and rounding can produce different readings.
   * 對齊新版工作管理員的 CPU 忙碌時間指標。舊版的 CPU Utility 會納入頻率因素，兩者可能不同。
 * **Physical disks and network adapters / 實體磁碟與網卡**
-  * Reports the highest active time among physical drives. A missing drive sample cannot be replaced by the system-wide average.
+  * Reports the highest active time among physical drives. Ignores the system-wide average and idle readings outside 0–100%. If no valid drive sample remains, Disk displays `N/A`.
   * Uses Windows hardware flags to identify active Wi-Fi and Ethernet adapters. A failed read leaves both the byte counts and their timestamp intact. With no eligible adapter, Network displays `N/A`.
 * **Availability / 資料可用性**
   * Missing or warming-up samples display `N/A`. A gray dash marks an unavailable gauge. Auto Max uses the available readings.

@@ -26,6 +26,9 @@ internal static class MetricsTests {
         var items = new List<KeyValuePair<string, double>>();
         items.Add(new KeyValuePair<string, double>("_Total", 40));
         Check(SystemPdhMonitor.DiskUsage(items) == null, "no physical disk sample");
+        items.Add(new KeyValuePair<string, double>("0 C:", 134.066));
+        Check(SystemPdhMonitor.DiskUsage(items) == null, "invalid idle time is unavailable");
+        items.Clear();
         items.Add(new KeyValuePair<string, double>("0 C:", 100));
         Check(SystemPdhMonitor.DiskUsage(items) == 0, "idle disk");
         items.Add(new KeyValuePair<string, double>("1 D:", 20));

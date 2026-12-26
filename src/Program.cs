@@ -169,6 +169,7 @@ public class SystemPdhMonitor : IDisposable {
     const uint PDH_CSTATUS_VALID_DATA = 0x00000000;
     const uint PDH_CSTATUS_NEW_DATA = 0x00000001;
     const uint PDH_FMT_DOUBLE = 0x00000200;
+    const uint PDH_FMT_NOCAP100 = 0x00008000;
 
     private IntPtr hQuery = IntPtr.Zero;
     private IntPtr hCpuCounter = IntPtr.Zero;
@@ -294,7 +295,8 @@ public class SystemPdhMonitor : IDisposable {
 
     public int? GetDiskUsage() {
         try {
-            return DiskUsage(ReadCounterArray(hDiskCounter));
+            // Preserve impossible idle values so they cannot masquerade as a valid 0% load.
+            return DiskUsage(ReadCounterArray(hDiskCounter, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100));
         } catch {
             return null;
         }
@@ -348,7 +350,7 @@ public class SystemPdhMonitor : IDisposable {
         return instanceName;
     }
 
-    private static List<KeyValuePair<string, double>> ReadCounterArray(IntPtr hCounter) {
+    private static List<KeyValuePair<string, double>> ReadCounterArray(IntPtr hCounter, uint format = PDH_FMT_DOUBLE) {
         List<KeyValuePair<string, double>> result = new List<KeyValuePair<string, double>>();
         if (hCounter == IntPtr.Zero) return result;
 
@@ -356,7 +358,7 @@ public class SystemPdhMonitor : IDisposable {
         for (int attempt = 0; attempt < 3; attempt++) {
             uint bufferSize = 0;
             uint itemCount = 0;
-            uint status = PdhGetFormattedCounterArray(hCounter, PDH_FMT_DOUBLE, ref bufferSize, ref itemCount, IntPtr.Zero);
+            uint status = PdhGetFormattedCounterArray(hCounter, format, ref bufferSize, ref itemCount, IntPtr.Zero);
             if (status != PDH_MORE_DATA && status != ERROR_SUCCESS) {
                 return result;
             }
@@ -367,7 +369,7 @@ public class SystemPdhMonitor : IDisposable {
 
             IntPtr buffer = Marshal.AllocHGlobal((int)bufferSize);
             try {
-                status = PdhGetFormattedCounterArray(hCounter, PDH_FMT_DOUBLE, ref bufferSize, ref itemCount, buffer);
+                status = PdhGetFormattedCounterArray(hCounter, format, ref bufferSize, ref itemCount, buffer);
                 if (status == PDH_MORE_DATA) {
                     continue;
                 }
