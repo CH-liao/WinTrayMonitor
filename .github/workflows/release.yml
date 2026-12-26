@@ -20,10 +20,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build WinTrayMonitor on clean GitHub runner
+      - name: Build WinTrayMonitor and run metric regression tests
         shell: pwsh
         run: |
-          .\build.ps1
+          .\build.ps1 -Test
 
       - name: Verify PE Security Flags & Compute SHA-256
         id: verify
@@ -93,6 +93,11 @@ jobs:
             "## WinTrayMonitor $($env:TAG_NAME)",
             "",
             'Built transparently on a clean GitHub-hosted `windows-latest` runner with SLSA Build Provenance Attestation.',
+            "",
+            "### Monitoring",
+            '- CPU tracks busy time (% Processor Time) with a per-interval fallback.',
+            '- Missing samples show N/A. Genuine idle readings remain 0%.',
+            '- Network usage tracks physical adapters only and keeps byte counters and timestamps together.',
             "",
             "### Security & Reliability Highlights",
             '- **Process-Wide & P/Invoke DLL Lock (`CWE-427`)**: Enforces `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` and `[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]`.',

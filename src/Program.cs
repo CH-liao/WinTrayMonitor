@@ -13,6 +13,7 @@ using Microsoft.Win32;
 // Enforce loading all native P/Invoke DLLs (pdh.dll, dxgi.dll, psapi.dll, etc.) strictly from System32
 // to prevent DLL Search Order Hijacking (CWE-427) when launched from untrusted folders like Downloads.
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+[assembly: System.Reflection.AssemblyVersion("1.1.2.0")]
 
 public class Program {
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -53,7 +54,7 @@ public class Program {
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Log("Starting WinTrayMonitor v1.1.1...");
+        Log("Starting WinTrayMonitor v1.1.2...");
         Application.Run(new TrayMonitorApp());
         Log("Application.Run exited normally.");
     }
@@ -88,8 +89,8 @@ public class Program {
 }
 
 /// <summary>
-/// Collects Task-Manager-accurate real-time metrics via Windows PDH English Counters &amp; DXGI:
-/// 1. CPU:  \Processor Information(_Total)\% Processor Utility (frequency-scaled, matches Windows 10/11 Task Manager)
+/// Collects Windows PDH English counters and filters GPU engines via DXGI.
+/// 1. CPU:  \Processor Information(_Total)\% Processor Time (busy time)
 /// 2. Disk: \PhysicalDisk(*)\% Idle Time (max active time across physical disks, excluding _Total)
 /// 3. GPU:  \GPU Engine(*)\Utilization Percentage (all engines: 3D, Compute, VideoDecode, VideoEncode, Copy;
 ///          filtered to real hardware GPUs via DXGI LUIDs, excluding software WARP and Neural/NPU engines)
@@ -176,10 +177,6 @@ public class SystemPdhMonitor : IDisposable {
     private HashSet<string> hardwareGpuLuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private bool isInitialized = false;
 
-    public void RefreshHardwareGpuLuids() {
-        DiscoverHardwareGpuLuids();
-    }
-
     private void DiscoverHardwareGpuLuids() {
         hardwareGpuLuids.Clear();
         try {
@@ -226,7 +223,8 @@ public class SystemPdhMonitor : IDisposable {
                 releaseFactory(factory);
             }
         } catch (Exception ex) {
-            Program.Log("DXGI GPU discovery warning (will fallback to non-neural engines): " + ex.Message);
+            hardwareGpuLuids.Clear();
+            Program.Log("DXGI GPU discovery failed: " + ex.Message);
         }
     }
 
@@ -235,6 +233,7 @@ public class SystemPdhMonitor : IDisposable {
     public bool HasGpuCounter { get { return hGpuCounter != IntPtr.Zero; } }
 
     public bool Init() {
+        Dispose();
         try {
             // Discover real hardware GPU LUIDs via DXGI (excludes software renderers and NPU devices)
             DiscoverHardwareGpuLuids();
@@ -243,19 +242,18 @@ public class SystemPdhMonitor : IDisposable {
                 return false;
             }
 
-            // 1. CPU Processor Utility (matches Windows 10/11 Task Manager)
             IntPtr cpuH;
-            if (PdhAddEnglishCounter(hQuery, @"\Processor Information(_Total)\% Processor Utility", IntPtr.Zero, out cpuH) == ERROR_SUCCESS) {
+            if (PdhAddEnglishCounter(hQuery, @"\Processor Information(_Total)\% Processor Time", IntPtr.Zero, out cpuH) == ERROR_SUCCESS) {
                 hCpuCounter = cpuH;
             }
 
-            // 2. PhysicalDisk Idle Time across all physical disks
+            // PhysicalDisk Idle Time across all physical disks
             IntPtr diskH;
             if (PdhAddEnglishCounter(hQuery, @"\PhysicalDisk(*)\% Idle Time", IntPtr.Zero, out diskH) == ERROR_SUCCESS) {
                 hDiskCounter = diskH;
             }
 
-            // 3. All GPU Engines (3D, Compute, VideoDecode, VideoEncode, Copy, etc.)
+            // All GPU Engines (3D, Compute, VideoDecode, VideoEncode, Copy, etc.)
             IntPtr gpuH;
             if (PdhAddEnglishCounter(hQuery, @"\GPU Engine(*)\Utilization Percentage", IntPtr.Zero, out gpuH) == ERROR_SUCCESS) {
                 hGpuCounter = gpuH;
@@ -281,117 +279,64 @@ public class SystemPdhMonitor : IDisposable {
         }
     }
 
-    public bool TryGetCpuUtility(out int percent) {
-        percent = 0;
-        if (hCpuCounter == IntPtr.Zero) return false;
+    public int? GetCpuUsage() {
+        if (!HasCpuCounter) return null;
         try {
             uint type;
             PDH_FORMATTED_VALUE val;
-            if (PdhGetFormattedCounterValue(hCpuCounter, PDH_FMT_DOUBLE, out type, out val) == ERROR_SUCCESS) {
-                if (IsValidStatus(val.cStatus) && !double.IsNaN(val.doubleValue) && !double.IsInfinity(val.doubleValue)) {
-                    percent = ClampPercent(val.doubleValue);
-                    return true;
-                }
+            if (PdhGetFormattedCounterValue(hCpuCounter, PDH_FMT_DOUBLE, out type, out val) == ERROR_SUCCESS &&
+                IsValidStatus(val.cStatus) && val.doubleValue >= 0 && val.doubleValue <= 100) {
+                return ClampPercent(val.doubleValue);
             }
         } catch { }
-        return false;
+        return null;
     }
 
-    public bool TryGetDiskUsage(out int percent) {
-        percent = 0;
-        if (hDiskCounter == IntPtr.Zero) return false;
+    public int? GetDiskUsage() {
         try {
-            List<KeyValuePair<string, double>> items = ReadCounterArray(hDiskCounter);
-            if (items.Count == 0) return false;
-
-            bool foundPhysical = false;
-            double maxActive = 0.0;
-            double totalFallback = 0.0;
-            bool hasTotal = false;
-
-            for (int i = 0; i < items.Count; i++) {
-                string name = items[i].Key;
-                double idle = items[i].Value;
-                double active = 100.0 - idle;
-                if (active < 0.0) active = 0.0;
-                if (active > 100.0) active = 100.0;
-
-                if (string.Equals(name, "_Total", StringComparison.OrdinalIgnoreCase)) {
-                    totalFallback = active;
-                    hasTotal = true;
-                    continue;
-                }
-
-                foundPhysical = true;
-                if (active > maxActive) maxActive = active;
-            }
-
-            if (foundPhysical) {
-                percent = ClampPercent(maxActive);
-                return true;
-            }
-            if (hasTotal) {
-                percent = ClampPercent(totalFallback);
-                return true;
-            }
-        } catch { }
-        return false;
-    }
-
-    public int GetGpuUsage() {
-        if (hGpuCounter == IntPtr.Zero) return 0;
-        try {
-            List<KeyValuePair<string, double>> items = ReadCounterArray(hGpuCounter);
-            if (items.Count == 0) return 0;
-
-            // Aggregate utilization per physical GPU engine across all PIDs, filtering out software adapters and NPUs
-            Dictionary<string, double> engineTotals = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-
-            for (int i = 0; i < items.Count; i++) {
-                double val = items[i].Value;
-                if (val <= 0.0) continue;
-
-                string engineKey = ExtractGpuEngineKey(items[i].Key);
-
-                // Exclude Neural/NPU engines (reported separately as NPU in Windows 11 Task Manager)
-                if (engineKey.IndexOf("engtype_neural", StringComparison.OrdinalIgnoreCase) >= 0) {
-                    continue;
-                }
-
-                // Restrict to verified DXGI hardware GPUs when available
-                if (hardwareGpuLuids.Count > 0 && !IsHardwareGpuEngine(engineKey)) {
-                    continue;
-                }
-
-                double prev;
-                if (engineTotals.TryGetValue(engineKey, out prev)) {
-                    engineTotals[engineKey] = prev + val;
-                } else {
-                    engineTotals[engineKey] = val;
-                }
-            }
-
-            // Match Windows Task Manager: overall GPU utilization is the maximum across all hardware engines
-            double maxEngineUsage = 0.0;
-            foreach (KeyValuePair<string, double> kv in engineTotals) {
-                if (kv.Value > maxEngineUsage) {
-                    maxEngineUsage = kv.Value;
-                }
-            }
-
-            return ClampPercent(maxEngineUsage);
+            return DiskUsage(ReadCounterArray(hDiskCounter));
         } catch {
-            return 0;
+            return null;
         }
     }
 
-    private bool IsHardwareGpuEngine(string engineKey) {
-        foreach (string luidPrefix in hardwareGpuLuids) {
-            if (engineKey.StartsWith(luidPrefix, StringComparison.OrdinalIgnoreCase)) {
-                return true;
+    internal static int? DiskUsage(List<KeyValuePair<string, double>> items) {
+        double maxActive = -1;
+        foreach (var item in items) {
+            if (string.IsNullOrEmpty(item.Key) || item.Key.Equals("_Total", StringComparison.OrdinalIgnoreCase)) continue;
+            if (item.Value >= 0 && item.Value <= 100) maxActive = Math.Max(maxActive, 100 - item.Value);
+        }
+        return maxActive < 0 ? (int?)null : ClampPercent(maxActive);
+    }
+
+    public int? GetGpuUsage() {
+        try {
+            return GpuUsage(ReadCounterArray(hGpuCounter), hardwareGpuLuids);
+        } catch {
+            return null;
+        }
+    }
+
+    internal static int? GpuUsage(List<KeyValuePair<string, double>> items, HashSet<string> hardware) {
+        if (hardware.Count == 0) return null;
+        var totals = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        double maxEngine = -1;
+        foreach (var item in items) {
+            string key = ExtractGpuEngineKey(item.Key);
+            if (item.Value < 0 || key.IndexOf("engtype_neural", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+            foreach (string prefix in hardware) {
+                if (!key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                // A matching idle engine is a valid zero. No matching engine means unavailable.
+                if (maxEngine < 0) maxEngine = 0;
+                if (item.Value == 0) break;
+                double prev;
+                totals.TryGetValue(key, out prev);
+                totals[key] = prev + item.Value;
+                maxEngine = Math.Max(maxEngine, totals[key]);
+                break;
             }
         }
-        return false;
+        return maxEngine < 0 ? (int?)null : ClampPercent(maxEngine);
     }
 
     private static string ExtractGpuEngineKey(string instanceName) {
@@ -473,6 +418,128 @@ public class SystemPdhMonitor : IDisposable {
     }
 }
 
+internal struct CpuBaseline {
+    [DllImport("kernel32.dll")]
+    private static extern bool GetSystemTimes(out ulong idle, out ulong kernel, out ulong user);
+
+    [DllImport("kernel32.dll")]
+    private static extern ushort GetActiveProcessorGroupCount();
+
+    private ulong previousIdle, previousTotal;
+    private bool ready;
+
+    internal int? Read(int? primary) {
+        ulong idle, kernel, user;
+        // GetSystemTimes covers only the caller's primary processor group.
+        if (GetActiveProcessorGroupCount() != 1 || !GetSystemTimes(out idle, out kernel, out user)) {
+            ready = false;
+            return primary;
+        }
+        return Sample(primary, idle, kernel + user);
+    }
+
+    internal int? Sample(int? primary, ulong idle, ulong total) {
+        if (!primary.HasValue && ready && total > previousTotal && idle >= previousIdle) {
+            ulong elapsed = total - previousTotal;
+            ulong idleDelta = idle - previousIdle;
+            if (idleDelta <= elapsed) primary = (int)Math.Round(100.0 * (elapsed - idleDelta) / elapsed);
+        }
+        // Advance even when PDH succeeds so a fallback covers exactly one interval.
+        previousIdle = idle;
+        previousTotal = total;
+        ready = true;
+        return primary;
+    }
+}
+
+internal sealed class NetworkUsage {
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetIfTable2(out IntPtr table);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern void FreeMibTable(IntPtr table);
+
+    // MIB_IF_ROW2 from netioapi.h. Keep the full native stride including unused counters.
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    internal struct Row {
+        public ulong Luid;
+        public uint Index;
+        public Guid Id;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 257)] public string Alias;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 257)] public string Description;
+        public uint AddressLength;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 64)] public byte[] CurrentAndPermanentAddresses;
+        public uint Mtu;
+        public NetworkInterfaceType Type;
+        public uint TunnelType, MediaType, PhysicalMedium, AccessType, DirectionType;
+        public byte Flags;
+        public OperationalStatus Status;
+        public uint AdminStatus, MediaConnectState;
+        public Guid NetworkGuid;
+        public uint ConnectionType;
+        public ulong TransmitSpeed, ReceiveSpeed, InOctets;
+        public ulong InUnicast, InNonUnicast, InDiscards, InErrors, InUnknown, InUnicastBytes, InMulticastBytes, InBroadcastBytes;
+        public ulong OutOctets, OutUnicast, OutNonUnicast, OutDiscards, OutErrors, OutUnicastBytes, OutMulticastBytes, OutBroadcastBytes, OutQueue;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Table {
+        public uint Count;
+        public Row First;
+    }
+
+    private static readonly int FirstRow = Marshal.OffsetOf(typeof(Table), "First").ToInt32();
+    private static readonly int RowSize = Marshal.SizeOf(typeof(Row));
+    private Dictionary<ulong, Row> previous = new Dictionary<ulong, Row>();
+    private long previousTime;
+
+    internal int? Read() {
+        IntPtr table;
+        try {
+            if (GetIfTable2(out table) != 0 || table == IntPtr.Zero) return null;
+            try {
+                int count = Marshal.ReadInt32(table);
+                Row[] rows = new Row[count];
+                for (int i = 0; i < count; i++) {
+                    IntPtr address = IntPtr.Add(table, checked(FirstRow + i * RowSize));
+                    rows[i] = (Row)Marshal.PtrToStructure(address, typeof(Row));
+                }
+                return Sample(rows, Stopwatch.GetTimestamp());
+            } finally {
+                FreeMibTable(table);
+            }
+        } catch {
+            return null;
+        }
+    }
+
+    internal int? Sample(Row[] rows, long now) {
+        if (rows == null) return null;
+        double elapsed = (now - previousTime) / (double)Stopwatch.Frequency;
+        var next = new Dictionary<ulong, Row>();
+        double maximum = -1;
+        foreach (Row row in rows) {
+            // HardwareInterface set, FilterInterface clear. Never substitute virtual interfaces.
+            if ((row.Flags & 3) != 1 || row.Status != OperationalStatus.Up ||
+                row.ReceiveSpeed == 0 || row.ReceiveSpeed == ulong.MaxValue) continue;
+            if (row.Type != NetworkInterfaceType.Wireless80211 && row.Type != NetworkInterfaceType.Ethernet &&
+                row.Type != NetworkInterfaceType.GigabitEthernet && row.Type != NetworkInterfaceType.FastEthernetT &&
+                row.Type != NetworkInterfaceType.FastEthernetFx) continue;
+
+            next[row.Luid] = row;
+            Row prior;
+            if (elapsed <= 0.05 || !previous.TryGetValue(row.Luid, out prior) ||
+                row.InOctets < prior.InOctets || row.OutOctets < prior.OutOctets) continue;
+            double bytes = (double)(row.InOctets - prior.InOctets) + (row.OutOctets - prior.OutOctets);
+            maximum = Math.Max(maximum, bytes * 800.0 / elapsed / row.ReceiveSpeed);
+        }
+        // Commit the timestamp and counters together, only after a complete read.
+        previous = next;
+        previousTime = now;
+        return maximum < 0 ? (int?)null : (int)Math.Round(Math.Min(100, maximum));
+    }
+}
+
 public class TrayMonitorApp : ApplicationContext {
     private const string SettingsRegPath = @"Software\WinTrayMonitor";
     private const string StartupValueName = "WinTrayMonitor";
@@ -481,34 +548,14 @@ public class TrayMonitorApp : ApplicationContext {
     private ContextMenuStrip trayMenu;
     private Font boldMenuFont;
     private System.Windows.Forms.Timer updateTimer;
-    private PerformanceCounter fallbackDiskCounter;
     private SystemPdhMonitor pdhMonitor;
-
-    // Per-NIC byte tracking with monotonic Stopwatch (immune to system clock adjustments)
-    private Dictionary<string, long> prevNicBytes = new Dictionary<string, long>();
-    private Stopwatch netStopwatch = new Stopwatch();
-    private int tickCount = 0;
-
-    // Cached metrics from the latest full 1-second interval for glitch-free UI mode switches
-    private int lastCpu = 0;
-    private int lastMem = 0;
-    private int lastDisk = 0;
-    private int lastNet = 0;
-    private int lastGpu = 0;
+    private CpuBaseline cpuBaseline;
+    private NetworkUsage network;
+    private int tickCount;
+    private int? lastCpu, lastMem, lastDisk, lastNet, lastGpu;
 
     // Water level display mode: 0=CPU, 1=Memory, 2=GPU, 3=Max
     private int displayMode = 0;
-
-    private static readonly string[] VirtualNicKeywords = new string[] {
-        "virtual", "vmware", "virtualbox", "hyper-v", "wsl", "wireguard",
-        "teredo", "radmin", "tap-", "wintun", "vpn", "loopback", "pseudo",
-        "bluetooth", "zerotier", "tailscale", "hamachi", "npcap", "isatap", "kernel debug"
-    };
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool GetSystemTimes(out System.Runtime.InteropServices.ComTypes.FILETIME idleTime,
-                                     out System.Runtime.InteropServices.ComTypes.FILETIME kernelTime,
-                                     out System.Runtime.InteropServices.ComTypes.FILETIME userTime);
 
     [StructLayout(LayoutKind.Sequential)]
     struct MEMORYSTATUSEX {
@@ -532,18 +579,11 @@ public class TrayMonitorApp : ApplicationContext {
     [DllImport("psapi.dll")]
     static extern int EmptyWorkingSet(IntPtr hwProc);
 
-    private ulong prevIdleTime = 0;
-    private ulong prevKernelTime = 0;
-    private ulong prevUserTime = 0;
-
     public TrayMonitorApp() {
         Program.Log("TrayMonitorApp initializing...");
         LoadSettings();
         InitializeTray();
         InitializeMetrics();
-
-        // Render initial tray icon cleanly before the first full 1-second delta window completes
-        lastMem = GetMemoryUsage();
         RenderTrayVisuals();
 
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -559,13 +599,10 @@ public class TrayMonitorApp : ApplicationContext {
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e) {
         if (e.Mode == PowerModes.Resume) {
-            Program.Log("System resumed from sleep/hibernate; refreshing GPU LUIDs and network baseline...");
+            Program.Log("System resumed, resetting metric baselines.");
             try {
-                if (pdhMonitor != null) {
-                    pdhMonitor.RefreshHardwareGpuLuids();
-                    pdhMonitor.Collect();
-                }
-                InitializeNetworkBaseline();
+                InitializeMetrics();
+                RenderTrayVisuals();
             } catch (Exception ex) {
                 Program.Log("Resume refresh warning: " + ex.Message);
             }
@@ -712,88 +749,39 @@ public class TrayMonitorApp : ApplicationContext {
         try { if (trayMenu != null) { trayMenu.Dispose(); trayMenu = null; } } catch { }
         try { if (boldMenuFont != null) { boldMenuFont.Dispose(); boldMenuFont = null; } } catch { }
         try { if (pdhMonitor != null) { pdhMonitor.Dispose(); pdhMonitor = null; } } catch { }
-        try { if (fallbackDiskCounter != null) { fallbackDiskCounter.Dispose(); fallbackDiskCounter = null; } } catch { }
         Application.Exit();
     }
 
     private void InitializeMetrics() {
-        // Fallback CPU baseline if PDH Processor Utility is unavailable
-        System.Runtime.InteropServices.ComTypes.FILETIME idle, kernel, user;
-        if (GetSystemTimes(out idle, out kernel, out user)) {
-            prevIdleTime = ((ulong)idle.dwHighDateTime << 32) | (uint)idle.dwLowDateTime;
-            prevKernelTime = ((ulong)kernel.dwHighDateTime << 32) | (uint)kernel.dwLowDateTime;
-            prevUserTime = ((ulong)user.dwHighDateTime << 32) | (uint)user.dwLowDateTime;
-        }
-
-        // Unified PDH monitor (CPU Utility / PhysicalDisk / All-Engine Hardware GPU)
-        try {
-            pdhMonitor = new SystemPdhMonitor();
-            pdhMonitor.Init();
-        } catch (Exception ex) {
-            Program.Log("SystemPdhMonitor exception: " + ex.Message);
-        }
-
-        if (pdhMonitor == null || !pdhMonitor.HasDiskCounter) {
-            try {
-                fallbackDiskCounter = new PerformanceCounter("PhysicalDisk", "% Idle Time", "_Total");
-                fallbackDiskCounter.NextValue();
-            } catch (Exception ex) {
-                Program.Log("Fallback disk counter error: " + ex.Message);
-            }
-        }
-
-        InitializeNetworkBaseline();
-    }
-
-    private void InitializeNetworkBaseline() {
-        try {
-            netStopwatch.Restart();
-            prevNicBytes.Clear();
-            List<NetworkInterface> nics = GetMonitoredInterfaces();
-            for (int i = 0; i < nics.Count; i++) {
-                NetworkInterface ni = nics[i];
-                try {
-                    IPInterfaceStatistics stats = ni.GetIPStatistics();
-                    prevNicBytes[ni.Id] = stats.BytesReceived + stats.BytesSent;
-                } catch { }
-            }
-        } catch (Exception ex) {
-            Program.Log("Net init error: " + ex.Message);
-        }
+        if (pdhMonitor == null) pdhMonitor = new SystemPdhMonitor();
+        pdhMonitor.Init();
+        cpuBaseline = new CpuBaseline();
+        cpuBaseline.Read(null);
+        network = new NetworkUsage();
+        network.Read();
+        lastCpu = lastDisk = lastGpu = lastNet = null;
+        lastMem = GetMemoryUsage();
     }
 
     private void UpdateMetrics(object sender, EventArgs e) {
-        bool pdhCollected = pdhMonitor != null && pdhMonitor.Collect();
-
-        int cpu;
-        if (!(pdhCollected && pdhMonitor.TryGetCpuUtility(out cpu))) {
-            cpu = GetFallbackCpuUsage();
-        }
-
-        int mem = GetMemoryUsage();
-
-        int disk;
-        if (!(pdhCollected && pdhMonitor.TryGetDiskUsage(out disk))) {
-            disk = GetFallbackDiskUsage();
-        }
-
-        int net = GetNetUsage();
-        int gpu = pdhCollected ? pdhMonitor.GetGpuUsage() : 0;
-
-        lastCpu = cpu;
-        lastMem = mem;
-        lastDisk = disk;
-        lastNet = net;
-        lastGpu = gpu;
+        bool collected = pdhMonitor.Collect();
+        int? primaryCpu = collected ? pdhMonitor.GetCpuUsage() : null;
+        lastCpu = cpuBaseline.Read(primaryCpu);
+        lastMem = GetMemoryUsage();
+        lastDisk = collected ? pdhMonitor.GetDiskUsage() : null;
+        lastNet = network.Read();
+        lastGpu = collected ? pdhMonitor.GetGpuUsage() : null;
 
         RenderTrayVisuals();
 
         tickCount++;
         if (tickCount == 1) {
-            Program.Log(string.Format("Verified metrics sample -> CPU: {0}%, Memory: {1}%, Disk: {2}%, Network: {3}%, GPU: {4}%", cpu, mem, disk, net, gpu));
+            Program.Log("First metrics sample -> " + MetricsText().Replace("\n", ", "));
         }
-
         if (tickCount % 30 == 0) {
+            if (!primaryCpu.HasValue || !lastDisk.HasValue || !lastGpu.HasValue) {
+                pdhMonitor.Init();
+            }
             try { EmptyWorkingSet(Process.GetCurrentProcess().Handle); } catch { }
         }
     }
@@ -801,10 +789,10 @@ public class TrayMonitorApp : ApplicationContext {
     private void RenderTrayVisuals() {
         if (notifyIcon == null) return;
 
-        int targetPercent = lastCpu;
-        if (displayMode == 1) targetPercent = lastMem;
-        else if (displayMode == 2) targetPercent = lastGpu;
-        else if (displayMode == 3) targetPercent = Math.Max(lastCpu, Math.Max(lastMem, lastGpu));
+        int targetPercent = lastCpu ?? -1;
+        if (displayMode == 1) targetPercent = lastMem ?? -1;
+        else if (displayMode == 2) targetPercent = lastGpu ?? -1;
+        else if (displayMode == 3) targetPercent = Math.Max(targetPercent, Math.Max(lastMem ?? -1, lastGpu ?? -1));
 
         IntPtr hIconTemp = IntPtr.Zero;
         try {
@@ -820,132 +808,23 @@ public class TrayMonitorApp : ApplicationContext {
             }
         }
 
-        string tip = string.Format("CPU: {0}%\nMemory: {1}%\nDisk: {2}%\nNetwork: {3}%\nGPU: {4}%", lastCpu, lastMem, lastDisk, lastNet, lastGpu);
-        if (tip.Length >= 64) tip = tip.Substring(0, 63);
-        notifyIcon.Text = tip;
+        notifyIcon.Text = MetricsText();
     }
 
-    private int GetFallbackCpuUsage() {
-        System.Runtime.InteropServices.ComTypes.FILETIME idle, kernel, user;
-        if (!GetSystemTimes(out idle, out kernel, out user)) return 0;
-
-        ulong curIdle = ((ulong)idle.dwHighDateTime << 32) | (uint)idle.dwLowDateTime;
-        ulong curKernel = ((ulong)kernel.dwHighDateTime << 32) | (uint)kernel.dwLowDateTime;
-        ulong curUser = ((ulong)user.dwHighDateTime << 32) | (uint)user.dwLowDateTime;
-
-        ulong diffIdle = curIdle >= prevIdleTime ? (curIdle - prevIdleTime) : 0;
-        ulong diffKernel = curKernel >= prevKernelTime ? (curKernel - prevKernelTime) : 0;
-        ulong diffUser = curUser >= prevUserTime ? (curUser - prevUserTime) : 0;
-
-        prevIdleTime = curIdle;
-        prevKernelTime = curKernel;
-        prevUserTime = curUser;
-
-        ulong total = diffKernel + diffUser;
-        if (total == 0) return 0;
-
-        ulong busy = total > diffIdle ? (total - diffIdle) : 0;
-        int pct = (int)Math.Round(((double)busy * 100.0) / (double)total);
-        return Math.Max(0, Math.Min(100, pct));
+    internal static string FormatPercent(int? value) {
+        return value.HasValue ? value.Value + "%" : "N/A";
     }
 
-    private int GetMemoryUsage() {
+    private string MetricsText() {
+        return string.Format("CPU: {0}\nMemory: {1}\nDisk: {2}\nNetwork: {3}\nGPU: {4}",
+            FormatPercent(lastCpu), FormatPercent(lastMem), FormatPercent(lastDisk),
+            FormatPercent(lastNet), FormatPercent(lastGpu));
+    }
+
+    private int? GetMemoryUsage() {
         MEMORYSTATUSEX mem = new MEMORYSTATUSEX();
         mem.dwLength = (uint)Marshal.SizeOf(typeof(MEMORYSTATUSEX));
-        if (GlobalMemoryStatusEx(ref mem)) {
-            return (int)mem.dwMemoryLoad;
-        }
-        return 0;
-    }
-
-    private int GetFallbackDiskUsage() {
-        if (fallbackDiskCounter == null) return 0;
-        try {
-            float val = fallbackDiskCounter.NextValue();
-            int active = (int)Math.Round(100.0f - val);
-            return Math.Max(0, Math.Min(100, active));
-        } catch {
-            return 0;
-        }
-    }
-
-    private List<NetworkInterface> GetMonitoredInterfaces() {
-        List<NetworkInterface> physical = new List<NetworkInterface>();
-        List<NetworkInterface> fallback = new List<NetworkInterface>();
-
-        foreach (NetworkInterface ni in NetworkInterface.GetAllNetworkInterfaces()) {
-            if (ni.OperationalStatus != OperationalStatus.Up) continue;
-            if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback ||
-                ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel) {
-                continue;
-            }
-            if (ni.Speed <= 0) continue;
-
-            fallback.Add(ni);
-            if (IsPhysicalNetworkInterface(ni)) {
-                physical.Add(ni);
-            }
-        }
-
-        return physical.Count > 0 ? physical : fallback;
-    }
-
-    private static bool IsPhysicalNetworkInterface(NetworkInterface ni) {
-        if (ni.NetworkInterfaceType != NetworkInterfaceType.Ethernet &&
-            ni.NetworkInterfaceType != NetworkInterfaceType.Wireless80211 &&
-            ni.NetworkInterfaceType != NetworkInterfaceType.GigabitEthernet &&
-            ni.NetworkInterfaceType != NetworkInterfaceType.FastEthernetT &&
-            ni.NetworkInterfaceType != NetworkInterfaceType.FastEthernetFx) {
-            return false;
-        }
-
-        string desc = (ni.Description ?? "").ToLowerInvariant();
-        string name = (ni.Name ?? "").ToLowerInvariant();
-        for (int i = 0; i < VirtualNicKeywords.Length; i++) {
-            string kw = VirtualNicKeywords[i];
-            if (desc.Contains(kw) || name.Contains(kw)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private int GetNetUsage() {
-        try {
-            double elapsed = netStopwatch.Elapsed.TotalSeconds;
-            if (elapsed <= 0.05) return 0;
-            netStopwatch.Restart();
-
-            List<NetworkInterface> nics = GetMonitoredInterfaces();
-            Dictionary<string, long> nextNicBytes = new Dictionary<string, long>();
-            double maxPct = 0.0;
-
-            for (int i = 0; i < nics.Count; i++) {
-                NetworkInterface ni = nics[i];
-                try {
-                    IPInterfaceStatistics stats = ni.GetIPStatistics();
-                    long curBytes = stats.BytesReceived + stats.BytesSent;
-                    nextNicBytes[ni.Id] = curBytes;
-
-                    long prevBytes;
-                    if (prevNicBytes.TryGetValue(ni.Id, out prevBytes)) {
-                        long delta = curBytes - prevBytes;
-                        if (delta > 0 && ni.Speed > 0) {
-                            double bitsPerSec = (delta * 8.0) / elapsed;
-                            double pct = (bitsPerSec / (double)ni.Speed) * 100.0;
-                            if (pct > maxPct) maxPct = pct;
-                        }
-                    }
-                } catch { }
-            }
-
-            prevNicBytes = nextNicBytes;
-
-            int result = (int)Math.Round(maxPct);
-            return Math.Max(0, Math.Min(100, result));
-        } catch {
-            return 0;
-        }
+        return GlobalMemoryStatusEx(ref mem) ? (int)mem.dwMemoryLoad : (int?)null;
     }
 
     private Icon CreateIndicatorIcon(int percent, out IntPtr hIconOut) {
@@ -978,6 +857,10 @@ public class TrayMonitorApp : ApplicationContext {
                     for (int y = innerRect.Top + 4; y < innerRect.Bottom; y += 4) {
                         g.DrawLine(gridPen, innerRect.Left, y, innerRect.Right - 1, y);
                     }
+                }
+
+                if (percent < 0) {
+                    g.FillRectangle(Brushes.Silver, 9, 14, 14, 4);
                 }
 
                 // Water fill level calculated dynamically from bottom up

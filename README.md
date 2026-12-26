@@ -3,25 +3,26 @@
 [![CI Security & Build Check](https://github.com/CH-liao/WinTrayMonitor/actions/workflows/ci.yml/badge.svg)](https://github.com/CH-liao/WinTrayMonitor/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-An ultra-lightweight (~26 KB), zero-dependency Windows 10/11 system tray performance monitor written in a single C# source file. Displays a live Task-Manager-style tray icon and accurate real-time **CPU, Memory, Disk, Network, and GPU** utilization—including **AI / Compute GPU workloads** (such as `llama.cpp`, Vulkan, CUDA, and PyTorch) that many lightweight tray tools miss.
+A single-file C# tray monitor for Windows 10/11 x64. The icon and tooltip report **CPU, Memory, Disk, Network and GPU** usage about once per second, including GPU compute engines exposed by the driver.
 
-輕量級（約 26 KB）、零外部依賴的 Windows 10/11 系統匣即時效能監控工具。透過單一 C# 原始檔與系統內建編譯器即可建置，提供仿工作管理員風格的動態水位圖示，並精準監控 **CPU、記憶體、硬碟、網路與全引擎 GPU**（包含跑本地 AI `llama.cpp` / Vulkan / CUDA 時的 `Compute` 運算引擎）。
+輕量級 Windows 10/11 x64 系統匣監控工具，每秒更新 CPU、記憶體、磁碟、網路與 GPU 數據。讀不到資料或尚未完成取樣時顯示 `N/A`，實際閒置時顯示 `0%`。水位圖示的灰色橫線表示暫時沒有資料。
 
 ---
 
 ## ✨ Key Features / 核心特色
 
 * **Accurate All-Engine Hardware GPU Monitoring / 全引擎實體 GPU 監控**
-  * Queries Windows PDH `\GPU Engine(*)\Utilization Percentage` across **all hardware engines** (`3D`, `Compute`, `VideoDecode`, `VideoEncode`, `Copy`) and takes the maximum engine load—matching Windows 11 Task Manager.
-  * Uses **DXGI (`CreateDXGIFactory1` / `EnumAdapters1`)** to whitelist real hardware GPU LUIDs, automatically filtering out **Microsoft Basic Render Driver (WARP)** and **NPU (`engtype_neural`)** accelerators (e.g., Intel AI Boost).
-* **Task-Manager-Aligned CPU Utility / 對齊工作管理員的 CPU 監控**
-  * Uses `\Processor Information(_Total)\% Processor Utility` to properly account for Turbo Boost and modern hybrid P/E-core frequency scaling (with automatic fallback to `GetSystemTimes`).
-* **Physical Disk & Smart Network Filtering / 實體硬碟與智慧網卡過濾**
-  * **Disk**: Tracks maximum active utilization (`100 - % Idle Time`) across physical disks rather than diluting load via `_Total`.
-  * **Network**: Filters out virtual adapters (WireGuard, Hyper-V/WSL, VMware, VirtualBox, VPNs) so high-speed virtual NICs (e.g., 10–100 Gbps) never crush your real Wi-Fi/Ethernet utilization down to `0%`. Uses a monotonic `Stopwatch` and `GetIPStatistics()` (IPv4 + IPv6).
-* **Zero External Dependencies & Ultra-Low Overhead / 零依賴與極致低耗能**
-  * Compiles directly with Windows' built-in `.NET Framework 4.x` compiler (`csc.exe`)—no Visual Studio or `.NET SDK` required.
-  * Verified **zero GDI / USER / OS handle leaks** and `< 0.1%` CPU usage.
+  * Sums load across processes for each hardware engine (including 3D, Compute, Decode, Encode and Copy) and reports the busiest engine. See [Microsoft’s GPU reporting model](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/).
+  * Requires GPU Engine counters and a matching DXGI hardware adapter. Software adapters and neural engines are excluded.
+* **CPU busy time / CPU 忙碌時間**
+  * Uses `\Processor Information(_Total)\% Processor Time` to follow the standard CPU workload metric in [recent Windows 11 Task Manager versions](https://support.microsoft.com/en-us/servicing/os/windows-11/2025/08/august-29-2025-kb5064081-os-build-26100-5074-preview). Different sampling windows and rounding can produce different readings.
+  * 對齊新版工作管理員的 CPU 忙碌時間指標。舊版的 CPU Utility 會納入頻率因素，兩者可能不同。
+* **Physical disks and network adapters / 實體磁碟與網卡**
+  * Reports the highest active time among physical drives. A missing drive sample cannot be replaced by the system-wide average.
+  * Uses Windows hardware flags to identify active Wi-Fi and Ethernet adapters. A failed read leaves both the byte counts and their timestamp intact. With no eligible adapter, Network displays `N/A`.
+* **Availability / 資料可用性**
+  * Missing or warming-up samples display `N/A`. A gray dash marks an unavailable gauge. Auto Max uses the available readings.
+  * The monitor resets baselines on resume and periodically retries unavailable performance counters.
 * **Configurable Tray Water-Level Icon / 可切換動態水位圖示**
   * Right-click the tray icon to switch the live gauge between **CPU**, **Memory**, **GPU**, or **Auto Max (CPU/RAM/GPU)**.
   * Automatically shifts from cyan-blue to amber-orange when load reaches `>= 90%`.
@@ -32,7 +33,7 @@ An ultra-lightweight (~26 KB), zero-dependency Windows 10/11 system tray perform
 
 ## 🛠️ How to Build & Run / 編譯與執行方式
 
-No third-party SDK or NuGet packages needed—Windows 10/11 already includes the compiler!
+The desktop app uses .NET Framework and the Windows system tray. The build script requires the x64 .NET Framework compiler (`Framework64\v4.0.30319\csc.exe`). No third-party SDK or NuGet packages are needed.
 
 ```powershell
 # 1. Clone the repository
@@ -41,6 +42,9 @@ cd WinTrayMonitor
 
 # 2. Build into dist\WinTrayMonitor.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1
+
+# Build and run the command-line regression tests
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test
 
 # Or build and launch immediately
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Run
@@ -66,10 +70,10 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Run
 
 | Metric | Windows Data Source | Accuracy Notes |
 | :--- | :--- | :--- |
-| **CPU** | PDH `\Processor Information(_Total)\% Processor Utility` | Matches Windows 10/11 Task Manager frequency-scaled utility (falls back to `GetSystemTimes`). |
-| **Memory** | Win32 `GlobalMemoryStatusEx` (`dwMemoryLoad`) | Direct kernel metric used by Task Manager's global memory percentage. |
-| **Disk** | PDH `\PhysicalDisk(*)\% Idle Time` (excluding `_Total`) | Reports `max(100 - idle)` across physical drives. |
-| **Network** | `NetworkInterface.GetIPStatistics()` + live `Speed` | Excludes virtual/VPN adapters; calculates per-NIC utilization via monotonic `Stopwatch`. |
+| **CPU** | PDH `\Processor Information(_Total)\% Processor Time` | Busy time. On single-group systems, `GetSystemTimes` tracks each interval for fallback. |
+| **Memory** | Win32 `GlobalMemoryStatusEx` | Approximate integer percentage of physical RAM in use. |
+| **Disk** | PDH `\PhysicalDisk(*)\% Idle Time` | Reports the highest `100 - idle` across physical drives, excluding `_Total`. |
+| **Network** | IP Helper `GetIfTable2` and monotonic `Stopwatch` timestamps | Highest per-adapter estimate. Combined receive and transmit bits per second divided by receive link speed, capped at 100%. This measures local link usage, independent of ISP plan speed. |
 | **GPU** | PDH `\GPU Engine(*)\Utilization Percentage` + DXGI LUID filter | Aggregates per physical GPU engine across all PIDs, excludes software adapters & NPU, takes `max`. |
 
 ---

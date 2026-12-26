@@ -18,10 +18,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build WinTrayMonitor (x64, warnings-as-errors, High-Entropy ASLR)
+      - name: Build WinTrayMonitor and run metric regression tests
         shell: pwsh
         run: |
-          .\build.ps1
+          .\build.ps1 -Test
 
       - name: Verify PE Security Mitigations (ASLR / High-Entropy VA / DEP / NO_SEH)
         shell: pwsh

@@ -1,5 +1,6 @@
 param(
-    [switch]$Run
+    [switch]$Run,
+    [switch]$Test
 )
 
 $ErrorActionPreference = "Stop"
@@ -40,6 +41,15 @@ if ($LASTEXITCODE -ne 0) {
 
 $fileSizeKB = [math]::Round((Get-Item $outExe).Length / 1KB, 1)
 Write-Host "Build succeeded: $outExe ($fileSizeKB KB)" -ForegroundColor Green
+
+if ($Test) {
+    $testExe = Join-Path $distDir "MetricsTests.exe"
+    & $cscPath /nologo /platform:x64 /warn:4 /warnaserror+ /main:MetricsTests /out:$testExe `
+        /r:System.Windows.Forms.dll /r:System.Drawing.dll $srcFile (Join-Path $rootDir "tests\MetricsTests.cs")
+    if ($LASTEXITCODE -ne 0) { throw "Test compilation failed" }
+    & $testExe
+    if ($LASTEXITCODE -ne 0) { throw "Metric regression tests failed" }
+}
 
 if ($Run) {
     Write-Host "Launching WinTrayMonitor..." -ForegroundColor Cyan
