@@ -5,7 +5,7 @@
 
 A single-file C# tray monitor for Windows 10/11 x64. The icon and tooltip report **CPU, Memory, Disk, Network and GPU** usage about once per second, including GPU compute engines exposed by the driver.
 
-輕量級 Windows 10/11 x64 系統匣監控工具，每秒更新 CPU、記憶體、磁碟、網路與 GPU 數據。讀不到資料或尚未完成取樣時顯示 `N/A`，實際閒置時顯示 `0%`。水位圖示的灰色橫線表示暫時沒有資料。
+輕量級 Windows 10/11 x64 系統匣監控工具，約每秒更新 CPU、記憶體、磁碟、網路與 GPU 數據。磁碟首次取得有效讀值前顯示「等待資料」，之後若暫時讀不到，會保留上一筆有效數字並標示「未更新」。其他項目缺值時顯示 `N/A`。水位圖示的灰色橫線表示暫時沒有資料。
 
 ---
 
@@ -18,11 +18,11 @@ A single-file C# tray monitor for Windows 10/11 x64. The icon and tooltip report
   * Uses `\Processor Information(_Total)\% Processor Time` to follow the standard CPU workload metric in [recent Windows 11 Task Manager versions](https://support.microsoft.com/en-us/servicing/os/windows-11/2025/08/august-29-2025-kb5064081-os-build-26100-5074-preview). Different sampling windows and rounding can produce different readings.
   * 對齊新版工作管理員的 CPU 忙碌時間指標。舊版的 CPU Utility 會納入頻率因素，兩者可能不同。
 * **Physical disks and network adapters / 實體磁碟與網卡**
-  * Reports the highest active time among physical drives, excluding `_Total`. If a drive reports an idle percentage outside 0–100%, the monitor uses that drive’s `% Disk Time` from the same sample as an estimate, capped at 100%. A leading `~` marks an estimate. [Concurrent I/O can inflate this counter](https://learn.microsoft.com/en-us/archive/blogs/askcore/windows-performance-monitor-disk-counters-explained). With no usable sample, Disk displays `N/A`.
-  * 磁碟顯示實體磁碟中最高的活動率。當某顆磁碟的閒置率超出 0–100% 時，改用同一顆磁碟、同一取樣區間的 `% Disk Time` 估算。若顯示 `Disk: ~1%`，波浪號代表估計值。重疊的讀寫可能讓估計值偏高。沒有可用資料時仍顯示 `N/A`。
+  * Disk shows the highest activity among valid physical drives, excluding `_Total`. It displays `等待資料` until the first valid sample. If all drives lack valid readings, the last valid percentage stays visible with `（未更新）` until a fresh sample arrives. This also applies after wake. No disk estimates are used.
+  * 磁碟只採用閒置率在 0–100% 內的實體磁碟，顯示其中最高的活動率。若本輪全無有效讀值，例如 `Disk: 4%（未更新）` 表示上次有效讀值為 4%。休眠喚醒後也會標示舊值，直到取得新資料。重新啟動程式後會重新取樣。
   * Uses Windows hardware flags to identify active Wi-Fi and Ethernet adapters. A failed read leaves both the byte counts and their timestamp intact. With no eligible adapter, Network displays `N/A`.
 * **Availability / 資料可用性**
-  * Missing or warming-up samples display `N/A`. A gray dash marks an unavailable gauge. Auto Max uses the available readings.
+  * CPU, memory, network and GPU display `N/A` for missing or warming-up samples. A gray dash marks an unavailable gauge. Auto Max uses the available readings.
   * The monitor resets baselines on resume and periodically retries unavailable performance counters.
 * **Configurable Tray Water-Level Icon / 可切換動態水位圖示**
   * Right-click the tray icon to switch the live gauge between **CPU**, **Memory**, **GPU**, or **Auto Max (CPU/RAM/GPU)**.
@@ -73,7 +73,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Run
 | :--- | :--- | :--- |
 | **CPU** | PDH `\Processor Information(_Total)\% Processor Time` | Busy time. On single-group systems, `GetSystemTimes` tracks each interval for fallback. |
 | **Memory** | Win32 `GlobalMemoryStatusEx` | Approximate integer percentage of physical RAM in use. |
-| **Disk** | PDH `\PhysicalDisk(*)\% Idle Time` and `% Disk Time` | Highest `100 - idle` across physical drives. Only out-of-range idle readings trigger a same-drive estimate (`~`). |
+| **Disk** | PDH `\PhysicalDisk(*)\% Idle Time` | Highest `100 - idle` across valid physical drives. When none are valid, the previous reading is marked as stale. |
 | **Network** | IP Helper `GetIfTable2` and monotonic `Stopwatch` timestamps | Highest per-adapter estimate. Combined receive and transmit bits per second divided by receive link speed, capped at 100%. This measures local link usage, independent of ISP plan speed. |
 | **GPU** | PDH `\GPU Engine(*)\Utilization Percentage` + DXGI LUID filter | Aggregates per physical GPU engine across all PIDs, excludes software adapters & NPU, takes `max`. |
 
