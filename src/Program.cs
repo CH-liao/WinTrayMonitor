@@ -13,7 +13,7 @@ using Microsoft.Win32;
 // Enforce loading all native P/Invoke DLLs (pdh.dll, dxgi.dll, psapi.dll, etc.) strictly from System32
 // to prevent DLL Search Order Hijacking (CWE-427) when launched from untrusted folders like Downloads.
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-[assembly: System.Reflection.AssemblyVersion("1.1.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.3.0")]
 
 public class Program {
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -54,7 +54,7 @@ public class Program {
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Log("Starting WinTrayMonitor v1.1.2...");
+        Log("Starting WinTrayMonitor v1.1.3...");
         Application.Run(new TrayMonitorApp());
         Log("Application.Run exited normally.");
     }
@@ -91,7 +91,7 @@ public class Program {
 /// <summary>
 /// Collects Windows PDH English counters and filters GPU engines via DXGI.
 /// 1. CPU:  \Processor Information(_Total)\% Processor Time (busy time)
-/// 2. Disk: \PhysicalDisk(*)\% Idle Time (max active time across physical disks, excluding _Total)
+/// 2. Disk: \PhysicalDisk(*)\% Idle Time (per-drive % Disk Time estimate for out-of-range idle)
 /// 3. GPU:  \GPU Engine(*)\Utilization Percentage (all engines: 3D, Compute, VideoDecode, VideoEncode, Copy;
 ///          filtered to real hardware GPUs via DXGI LUIDs, excluding software WARP and Neural/NPU engines)
 /// </summary>
@@ -174,6 +174,7 @@ public class SystemPdhMonitor : IDisposable {
     private IntPtr hQuery = IntPtr.Zero;
     private IntPtr hCpuCounter = IntPtr.Zero;
     private IntPtr hDiskCounter = IntPtr.Zero;
+    private IntPtr hDiskTimeCounter = IntPtr.Zero;
     private IntPtr hGpuCounter = IntPtr.Zero;
     private HashSet<string> hardwareGpuLuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private bool isInitialized = false;
@@ -253,6 +254,10 @@ public class SystemPdhMonitor : IDisposable {
             if (PdhAddEnglishCounter(hQuery, @"\PhysicalDisk(*)\% Idle Time", IntPtr.Zero, out diskH) == ERROR_SUCCESS) {
                 hDiskCounter = diskH;
             }
+            // Collect the fallback in the same query so its interval matches the idle counter.
+            if (PdhAddEnglishCounter(hQuery, @"\PhysicalDisk(*)\% Disk Time", IntPtr.Zero, out diskH) == ERROR_SUCCESS) {
+                hDiskTimeCounter = diskH;
+            }
 
             // All GPU Engines (3D, Compute, VideoDecode, VideoEncode, Copy, etc.)
             IntPtr gpuH;
@@ -293,22 +298,37 @@ public class SystemPdhMonitor : IDisposable {
         return null;
     }
 
-    public int? GetDiskUsage() {
+    public int? GetDiskUsage(out bool estimated) {
+        estimated = false;
         try {
-            // Preserve impossible idle values so they cannot masquerade as a valid 0% load.
-            return DiskUsage(ReadCounterArray(hDiskCounter, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100));
+            const uint format = PDH_FMT_DOUBLE | PDH_FMT_NOCAP100;
+            return DiskUsage(ReadCounterArray(hDiskCounter, format), ReadCounterArray(hDiskTimeCounter, format), out estimated);
         } catch {
             return null;
         }
     }
 
-    internal static int? DiskUsage(List<KeyValuePair<string, double>> items) {
+    internal static int? DiskUsage(List<KeyValuePair<string, double>> items,
+                                   List<KeyValuePair<string, double>> diskTimes, out bool estimated) {
         double maxActive = -1;
+        double maxEstimate = -1;
         foreach (var item in items) {
             if (string.IsNullOrEmpty(item.Key) || item.Key.Equals("_Total", StringComparison.OrdinalIgnoreCase)) continue;
-            if (item.Value >= 0 && item.Value <= 100) maxActive = Math.Max(maxActive, 100 - item.Value);
+            if (item.Value >= 0 && item.Value <= 100) {
+                maxActive = Math.Max(maxActive, 100 - item.Value);
+                continue;
+            }
+            // % Disk Time includes overlapping I/O. Use it only as a marked estimate for this drive.
+            foreach (var busy in diskTimes) {
+                if (item.Key.Equals(busy.Key, StringComparison.OrdinalIgnoreCase) &&
+                    busy.Value >= 0 && !double.IsInfinity(busy.Value)) {
+                    maxEstimate = Math.Max(maxEstimate, Math.Min(100, busy.Value));
+                }
+            }
         }
-        return maxActive < 0 ? (int?)null : ClampPercent(maxActive);
+        estimated = maxEstimate > maxActive;
+        double highest = Math.Max(maxActive, maxEstimate);
+        return highest < 0 ? (int?)null : ClampPercent(highest);
     }
 
     public int? GetGpuUsage() {
@@ -414,6 +434,7 @@ public class SystemPdhMonitor : IDisposable {
             hQuery = IntPtr.Zero;
             hCpuCounter = IntPtr.Zero;
             hDiskCounter = IntPtr.Zero;
+            hDiskTimeCounter = IntPtr.Zero;
             hGpuCounter = IntPtr.Zero;
             isInitialized = false;
         }
@@ -555,6 +576,7 @@ public class TrayMonitorApp : ApplicationContext {
     private NetworkUsage network;
     private int tickCount;
     private int? lastCpu, lastMem, lastDisk, lastNet, lastGpu;
+    private bool diskEstimated;
 
     // Water level display mode: 0=CPU, 1=Memory, 2=GPU, 3=Max
     private int displayMode = 0;
@@ -762,6 +784,7 @@ public class TrayMonitorApp : ApplicationContext {
         network = new NetworkUsage();
         network.Read();
         lastCpu = lastDisk = lastGpu = lastNet = null;
+        diskEstimated = false;
         lastMem = GetMemoryUsage();
     }
 
@@ -770,7 +793,8 @@ public class TrayMonitorApp : ApplicationContext {
         int? primaryCpu = collected ? pdhMonitor.GetCpuUsage() : null;
         lastCpu = cpuBaseline.Read(primaryCpu);
         lastMem = GetMemoryUsage();
-        lastDisk = collected ? pdhMonitor.GetDiskUsage() : null;
+        diskEstimated = false;
+        lastDisk = collected ? pdhMonitor.GetDiskUsage(out diskEstimated) : null;
         lastNet = network.Read();
         lastGpu = collected ? pdhMonitor.GetGpuUsage() : null;
 
@@ -813,13 +837,13 @@ public class TrayMonitorApp : ApplicationContext {
         notifyIcon.Text = MetricsText();
     }
 
-    internal static string FormatPercent(int? value) {
-        return value.HasValue ? value.Value + "%" : "N/A";
+    internal static string FormatPercent(int? value, bool estimated = false) {
+        return value.HasValue ? (estimated ? "~" : "") + value.Value + "%" : "N/A";
     }
 
     private string MetricsText() {
         return string.Format("CPU: {0}\nMemory: {1}\nDisk: {2}\nNetwork: {3}\nGPU: {4}",
-            FormatPercent(lastCpu), FormatPercent(lastMem), FormatPercent(lastDisk),
+            FormatPercent(lastCpu), FormatPercent(lastMem), FormatPercent(lastDisk, diskEstimated),
             FormatPercent(lastNet), FormatPercent(lastGpu));
     }
 

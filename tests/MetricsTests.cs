@@ -19,20 +19,47 @@ internal static class MetricsTests {
         Check(cpu.Sample(null, 820, 1100) == 0, "idle CPU");
         Check(cpu.Sample(null, 1, 1) == null, "CPU counter reset");
 
+        bool estimated;
         using (var pdh = new SystemPdhMonitor()) {
-            Check(!pdh.Collect() && pdh.GetDiskUsage() == null && pdh.GetGpuUsage() == null, "missing PDH");
+            Check(!pdh.Collect() && pdh.GetDiskUsage(out estimated) == null && !estimated && pdh.GetGpuUsage() == null, "missing PDH");
         }
         Check(TrayMonitorApp.FormatPercent(null) == "N/A" && TrayMonitorApp.FormatPercent(0) == "0%", "missing vs idle");
+        Check(TrayMonitorApp.FormatPercent(1, true) == "~1%" && TrayMonitorApp.FormatPercent(null, true) == "N/A", "estimate label");
         var items = new List<KeyValuePair<string, double>>();
+        var times = new List<KeyValuePair<string, double>>();
         items.Add(new KeyValuePair<string, double>("_Total", 40));
-        Check(SystemPdhMonitor.DiskUsage(items) == null, "no physical disk sample");
+        times.Add(new KeyValuePair<string, double>("_Total", 95));
+        times.Add(new KeyValuePair<string, double>("1 D:", 80));
+        Check(SystemPdhMonitor.DiskUsage(items, times, out estimated) == null && !estimated, "no physical disk sample");
         items.Add(new KeyValuePair<string, double>("0 C:", 134.066));
-        Check(SystemPdhMonitor.DiskUsage(items) == null, "invalid idle time is unavailable");
+        Check(SystemPdhMonitor.DiskUsage(items, times, out estimated) == null && !estimated, "no cross-drive fallback");
+        times.Add(new KeyValuePair<string, double>("0 C:", double.NaN));
+        times.Add(new KeyValuePair<string, double>("0 C:", double.PositiveInfinity));
+        times.Add(new KeyValuePair<string, double>("0 C:", -1));
+        Check(SystemPdhMonitor.DiskUsage(items, times, out estimated) == null && !estimated, "unusable fallback");
+        items.Clear();
+        times.Clear();
+        items.Add(new KeyValuePair<string, double>("0 C:", 100.0 * 10262654 / 10037815));
+        times.Add(new KeyValuePair<string, double>("0 c:", 1.252065));
+        Check(SystemPdhMonitor.DiskUsage(items, times, out estimated) == 1 && estimated, "out-of-range idle with concurrent I/O");
+        items.Add(new KeyValuePair<string, double>("1 D:", 100));
+        Check(SystemPdhMonitor.DiskUsage(items, times, out estimated) == 1 && estimated, "estimate can win");
+        times[0] = new KeyValuePair<string, double>("0 C:", 240);
+        Check(SystemPdhMonitor.DiskUsage(items, times, out estimated) == 100 && estimated, "concurrent I/O bounded");
+        times[0] = new KeyValuePair<string, double>("0 C:", 0);
+        Check(SystemPdhMonitor.DiskUsage(items, times, out estimated) == 0 && !estimated, "measured value wins tie");
+        items.RemoveAt(1);
+        Check(SystemPdhMonitor.DiskUsage(items, times, out estimated) == 0 && estimated, "estimated idle");
+        times.Clear();
+        Check(SystemPdhMonitor.DiskUsage(items, times, out estimated) == null && !estimated, "no stale estimate");
         items.Clear();
         items.Add(new KeyValuePair<string, double>("0 C:", 100));
-        Check(SystemPdhMonitor.DiskUsage(items) == 0, "idle disk");
+        times.Add(new KeyValuePair<string, double>("0 C:", 99));
+        Check(SystemPdhMonitor.DiskUsage(items, times, out estimated) == 0 && !estimated, "valid idle overrides queue load");
         items.Add(new KeyValuePair<string, double>("1 D:", 20));
-        Check(SystemPdhMonitor.DiskUsage(items) == 80, "busiest disk");
+        items.Add(new KeyValuePair<string, double>("2 E:", 105));
+        times.Add(new KeyValuePair<string, double>("2 E:", 15));
+        Check(SystemPdhMonitor.DiskUsage(items, times, out estimated) == 80 && !estimated, "busiest disk");
 
         var hardware = new HashSet<string> { "luid_gpu_" };
         items.Clear();

@@ -18,7 +18,8 @@ A single-file C# tray monitor for Windows 10/11 x64. The icon and tooltip report
   * Uses `\Processor Information(_Total)\% Processor Time` to follow the standard CPU workload metric in [recent Windows 11 Task Manager versions](https://support.microsoft.com/en-us/servicing/os/windows-11/2025/08/august-29-2025-kb5064081-os-build-26100-5074-preview). Different sampling windows and rounding can produce different readings.
   * 對齊新版工作管理員的 CPU 忙碌時間指標。舊版的 CPU Utility 會納入頻率因素，兩者可能不同。
 * **Physical disks and network adapters / 實體磁碟與網卡**
-  * Reports the highest active time among physical drives. Ignores the system-wide average and idle readings outside 0–100%. If no valid drive sample remains, Disk displays `N/A`.
+  * Reports the highest active time among physical drives, excluding `_Total`. If a drive reports an idle percentage outside 0–100%, the monitor uses that drive’s `% Disk Time` from the same sample as an estimate, capped at 100%. A leading `~` marks an estimate. [Concurrent I/O can inflate this counter](https://learn.microsoft.com/en-us/archive/blogs/askcore/windows-performance-monitor-disk-counters-explained). With no usable sample, Disk displays `N/A`.
+  * 磁碟顯示實體磁碟中最高的活動率。當某顆磁碟的閒置率超出 0–100% 時，改用同一顆磁碟、同一取樣區間的 `% Disk Time` 估算。若顯示 `Disk: ~1%`，波浪號代表估計值。重疊的讀寫可能讓估計值偏高。沒有可用資料時仍顯示 `N/A`。
   * Uses Windows hardware flags to identify active Wi-Fi and Ethernet adapters. A failed read leaves both the byte counts and their timestamp intact. With no eligible adapter, Network displays `N/A`.
 * **Availability / 資料可用性**
   * Missing or warming-up samples display `N/A`. A gray dash marks an unavailable gauge. Auto Max uses the available readings.
@@ -72,7 +73,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Run
 | :--- | :--- | :--- |
 | **CPU** | PDH `\Processor Information(_Total)\% Processor Time` | Busy time. On single-group systems, `GetSystemTimes` tracks each interval for fallback. |
 | **Memory** | Win32 `GlobalMemoryStatusEx` | Approximate integer percentage of physical RAM in use. |
-| **Disk** | PDH `\PhysicalDisk(*)\% Idle Time` | Reports the highest `100 - idle` across physical drives, excluding `_Total`. |
+| **Disk** | PDH `\PhysicalDisk(*)\% Idle Time` and `% Disk Time` | Highest `100 - idle` across physical drives. Only out-of-range idle readings trigger a same-drive estimate (`~`). |
 | **Network** | IP Helper `GetIfTable2` and monotonic `Stopwatch` timestamps | Highest per-adapter estimate. Combined receive and transmit bits per second divided by receive link speed, capped at 100%. This measures local link usage, independent of ISP plan speed. |
 | **GPU** | PDH `\GPU Engine(*)\Utilization Percentage` + DXGI LUID filter | Aggregates per physical GPU engine across all PIDs, excludes software adapters & NPU, takes `max`. |
 

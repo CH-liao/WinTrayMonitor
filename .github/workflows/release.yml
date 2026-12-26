@@ -95,6 +95,7 @@ jobs:
             'Built transparently on a clean GitHub-hosted `windows-latest` runner with SLSA Build Provenance Attestation.',
             "",
             "### Monitoring",
+            '- Disk now uses a same-drive, same-interval estimate when Windows reports an out-of-range idle percentage. A leading `~` marks the estimate, which can run high during overlapping I/O.',
             '- CPU tracks busy time (% Processor Time) with a per-interval fallback.',
             '- Missing samples show N/A. Genuine idle readings remain 0%.',
             '- Network usage tracks physical adapters only and keeps byte counters and timestamps together.',
