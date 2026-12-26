@@ -27,8 +27,14 @@ public class Program {
     public static void Main() {
         // Lock process-wide native DLL search order strictly to System32 to block indirect DLL hijacking (CWE-427)
         try {
-            SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
-        } catch { }
+            if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            }
+        } catch (Exception ex) {
+            Log("Startup aborted: could not restrict DLL search to System32. " + ex.Message);
+            Environment.ExitCode = 1;
+            return;
+        }
 
         bool createdNew = false;
         try {

@@ -53,12 +53,12 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Run
 ## 🔒 Security & Privacy / 資安與隱私設計
 
 * **100% Offline & Zero Telemetry**: Never opens any network socket or sends data externally.
-* **Defense-in-Depth DLL Hijacking Protection (`CWE-427`)**: Enforces both `[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]` and process-wide `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` so neither direct nor indirect native DLL loads can be hijacked from `Downloads`.
+* **Defense-in-Depth DLL Hijacking Protection (`CWE-427`)**: Restricts P/Invoke and the process default DLL search to System32. Startup stops if `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)` fails.
 * **64-bit High-Entropy ASLR & DEP**: Compiled with `/platform:x64 /highentropyva+` and verified in CI (`HIGH_ENTROPY_VA`, `DYNAMIC_BASE`, `NX_COMPAT`, `NO_SEH`).
 * **Untrusted Path Protection (`CWE-426`)**: Launches `taskmgr.exe` strictly via `Environment.SystemDirectory` absolute path.
 * **Session-Scoped Mutex (`CWE-276`) & Input Validation (`CWE-20`)**: Uses `Local\` namespace for multi-user isolation and validates registry `DisplayMode` strictly within `[0..3]`.
 * **Thread-Safe `O(1)` Private Logging (`CWE-362 / 400`)**: Writes lock-protected logs to `%LOCALAPPDATA%\WinTrayMonitor\app.log` with `O(1)` rotation at `256 KB`.
-* **Reproducible CI Releases & SLSA Provenance**: Official releases are compiled on clean GitHub-hosted `windows-latest` runners with Build Provenance Attestation (`gh attestation verify WinTrayMonitor.exe --repo CH-liao/WinTrayMonitor`).
+* **CI Releases & SLSA Provenance**: A read-only build job checks the PE flags on a GitHub-hosted `windows-latest` runner. A separate release job verifies the executable's SHA-256 before attesting and publishing it. Verify downloaded builds with `gh attestation verify WinTrayMonitor.exe --repo CH-liao/WinTrayMonitor`.
 
 ---
 

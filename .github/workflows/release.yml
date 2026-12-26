@@ -9,15 +9,16 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  build:
     runs-on: windows-latest
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.verify.outputs.sha256 }}
     steps:
       - name: Checkout source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Build WinTrayMonitor on clean GitHub runner
         shell: pwsh
@@ -39,10 +40,43 @@ jobs:
           if (($dllChars -band 0x0020) -eq 0) { throw "HIGH_ENTROPY_VA missing!" }
           if (($dllChars -band 0x0040) -eq 0) { throw "DYNAMIC_BASE (ASLR) missing!" }
           if (($dllChars -band 0x0100) -eq 0) { throw "NX_COMPAT (DEP) missing!" }
+          if (($dllChars -band 0x0400) -eq 0) { throw "NO_SEH missing!" }
 
           $sha = (Get-FileHash -Path $exe -Algorithm SHA256).Hash
           "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Verified PE flags & SHA-256: $sha"
+
+      - name: Upload verified executable
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: WinTrayMonitor-${{ github.run_attempt }}
+          path: dist/WinTrayMonitor.exe
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      EXE_SHA256: ${{ needs.build.outputs.sha256 }}
+    steps:
+      - name: Download executable from the build job
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          merge-multiple: true
+          path: dist
+
+      - name: Verify executable before attesting
+        shell: pwsh
+        run: |
+          if ((Get-FileHash -LiteralPath .\dist\WinTrayMonitor.exe -Algorithm SHA256).Hash -ne $env:EXE_SHA256) {
+            throw "Downloaded executable does not match the verified build."
+          }
 
       - name: Generate SLSA Build Provenance Attestation
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -53,7 +87,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_name }}
-          EXE_SHA256: ${{ steps.verify.outputs.sha256 }}
         shell: pwsh
         run: |
           $notesLines = @(
@@ -73,4 +106,4 @@ jobs:
           )
           $notesFile = Join-Path $env:RUNNER_TEMP "release_notes.md"
           Set-Content -Path $notesFile -Value ($notesLines -join "`n") -Encoding UTF8
-          gh release create $env:TAG_NAME ".\dist\WinTrayMonitor.exe" --title "WinTrayMonitor $($env:TAG_NAME)" --notes-file $notesFile
+          gh release create $env:TAG_NAME ".\dist\WinTrayMonitor.exe" --repo $env:GITHUB_REPOSITORY --verify-tag --title "WinTrayMonitor $($env:TAG_NAME)" --notes-file $notesFile
